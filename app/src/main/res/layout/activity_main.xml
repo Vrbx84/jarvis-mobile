@@ -1,0 +1,99 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="#060B12"
+    android:padding="18dp">
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="J A R V I S  /  M O B I L E"
+        android:textColor="#61F4E2"
+        android:textSize="18sp"
+        android:letterSpacing="0.08"
+        android:gravity="center"
+        android:padding="8dp" />
+
+    <com.alam.jarvis.HudCoreView
+        android:id="@+id/hudCore"
+        android:layout_width="match_parent"
+        android:layout_height="230dp" />
+
+    <TextView
+        android:id="@+id/statusStrip"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="BAT --   RAM --   ACCESS --   SHIZUKU --"
+        android:textColor="#82AEBB"
+        android:textSize="12sp"
+        android:gravity="center"
+        android:padding="8dp" />
+
+    <ScrollView
+        android:id="@+id/transcriptScroll"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:background="#0B141D"
+        android:padding="12dp">
+        <TextView
+            android:id="@+id/transcript"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="JARVIS: Ready when you are."
+            android:textColor="#D0E9EC"
+            android:textSize="15sp"
+            android:lineSpacingExtra="5dp" />
+    </ScrollView>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:orientation="horizontal"
+        android:paddingTop="12dp">
+        <Button
+            android:id="@+id/talkButton"
+            android:layout_width="0dp"
+            android:layout_height="64dp"
+            android:layout_weight="1"
+            android:text="◉  PUSH TO TALK"
+            android:textColor="#061116"
+            android:backgroundTint="#45EAD8" />
+        <Button
+            android:id="@+id/settingsButton"
+            android:layout_width="wrap_content"
+            android:layout_height="64dp"
+            android:layout_marginStart="8dp"
+            android:text="SETUP"
+            android:textColor="#B9F7F1" />
+    </LinearLayout>
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:orientation="horizontal">
+        <Button
+            android:id="@+id/accessButton"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:text="Accessibility settings" />
+        <Button
+            android:id="@+id/sharinganButton"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:text="OVERDRIVE: OFF" />
+    </LinearLayout>
+    <Button
+        android:id="@+id/continuousButton"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:text="CONTINUOUS LISTENING: OFF" />
+    <Button
+        android:id="@+id/shizukuButton"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:text="SHIZUKU: CHECKING" />
+</LinearLayout>
