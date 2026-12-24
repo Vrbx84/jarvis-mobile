@@ -36,6 +36,9 @@
         android:layout_height="0dp"
         android:layout_weight="1"
         android:background="#0B141D"
+        android:fillViewport="true"
+        android:nestedScrollingEnabled="true"
+        android:overScrollMode="ifContentScrolls"
         android:padding="12dp">
         <TextView
             android:id="@+id/transcript"
@@ -91,6 +94,11 @@
         android:layout_width="match_parent"
         android:layout_height="44dp"
         android:text="CONTINUOUS LISTENING: OFF" />
+    <Button
+        android:id="@+id/wakeButton"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:text="HEY JARVIS WAKE MODE: OFF" />
     <Button
         android:id="@+id/shizukuButton"
         android:layout_width="match_parent"

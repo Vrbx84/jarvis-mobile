@@ -4,13 +4,17 @@ A Java 17 Android assistant sample with a native animated HUD, speech input/outp
 
 ## Build
 
-Open this directory in Android Studio or run `gradle assembleDebug` with JDK 17 and Android SDK 34 installed. The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. GitHub Actions builds and uploads the same APK.
+Open this directory in Android Studio or run `gradle assembleDebug` with JDK 17 and Android SDK 34 installed. The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. GitHub Actions uses Gradle 8.2, increments the app version from the workflow run number, and uploads the APK.
+
+Debug builds use the project-local `app/debug.keystore` so CI builds remain installable as in-place updates. This key is for debug/testing builds only; never use it to sign a release APK.
 
 ## Configure
 
 Open **Setup** to choose Gemini, OpenRouter, NVIDIA NIM, or a custom OpenAI-compatible endpoint. Add the provider's chat-completions URL, model, key, and system prompt. The API key is encrypted with Android Keystore and only its ciphertext is persisted in app-private SharedPreferences. Network requests use `HttpURLConnection` over HTTPS.
 
-Speech recognition uses Android's installed recognition service. Hindi selects `hi-IN`; Hinglish and English use `en-IN`. The push-to-talk control starts one recognition session; continuous listening is separately opt-in. TTS pitch and speed are available in Setup.
+Speech recognition uses Android's installed recognition service. Hindi selects `hi-IN`; Hinglish and English use `en-IN`. Push-to-talk, continuous listening, and optional "Hey Jarvis" wake mode are available. Wake mode keeps the microphone active while the activity is running and listens for "hey jarvis" or "jarvis". Startup beeps are suppressed briefly with the original audio stream states restored after recognition starts or stops.
+
+Voice output can use Android's offline TTS, ElevenLabs, or an OpenAI-compatible audio speech endpoint. TTS API keys are encrypted with Android Keystore and stored in app-private SharedPreferences. If the TTS key or network request is unavailable, the assistant falls back to Android TTS. Speed and pitch controls apply to the offline voice; speed is also sent to compatible online providers.
 
 ## Device controls
 

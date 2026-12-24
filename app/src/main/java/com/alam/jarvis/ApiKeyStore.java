@@ -14,12 +14,21 @@ final class ApiKeyStore {
     private static final String STORE = "AndroidKeyStore";
     private static final String ALIAS = "jarvis_provider_api_key";
     private static final String PREF_KEY = "api_key_ciphertext";
+    private static final String TTS_PREF_KEY = "tts_api_key_ciphertext";
     private static final int IV_BYTES = 12;
 
     private ApiKeyStore() { }
 
     static String read(Context context) throws Exception {
-        String encoded = AssistantConfig.preferences(context).getString(PREF_KEY, "");
+        return read(context, PREF_KEY);
+    }
+
+    static String readTts(Context context) throws Exception {
+        return read(context, TTS_PREF_KEY);
+    }
+
+    private static String read(Context context, String preferenceKey) throws Exception {
+        String encoded = AssistantConfig.preferences(context).getString(preferenceKey, "");
         if (encoded.isEmpty()) return "";
         byte[] packed = Base64.decode(encoded, Base64.NO_WRAP);
         if (packed.length <= IV_BYTES) throw new IllegalStateException("Stored API key is invalid.");
@@ -33,8 +42,16 @@ final class ApiKeyStore {
     }
 
     static boolean write(Context context, String value) throws Exception {
+        return write(context, PREF_KEY, value);
+    }
+
+    static boolean writeTts(Context context, String value) throws Exception {
+        return write(context, TTS_PREF_KEY, value);
+    }
+
+    private static boolean write(Context context, String preferenceKey, String value) throws Exception {
         if (value.isEmpty()) {
-            return AssistantConfig.preferences(context).edit().remove(PREF_KEY).commit();
+            return AssistantConfig.preferences(context).edit().remove(preferenceKey).commit();
         }
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, secretKey());
@@ -44,7 +61,7 @@ final class ApiKeyStore {
         System.arraycopy(iv, 0, packed, 0, iv.length);
         System.arraycopy(encrypted, 0, packed, iv.length, encrypted.length);
         return AssistantConfig.preferences(context).edit()
-                .putString(PREF_KEY, Base64.encodeToString(packed, Base64.NO_WRAP)).commit();
+                .putString(preferenceKey, Base64.encodeToString(packed, Base64.NO_WRAP)).commit();
     }
 
     private static SecretKey secretKey() throws Exception {
