@@ -39,11 +39,7 @@ public final class AutomationService extends AccessibilityService {
             if (lower.equals("back") || lower.equals("go back")) return performGlobalAction(GLOBAL_ACTION_BACK);
             if (lower.equals("home") || lower.equals("go home")) return performGlobalAction(GLOBAL_ACTION_HOME);
             if (lower.equals("recents") || lower.equals("recent apps")) return performGlobalAction(GLOBAL_ACTION_RECENTS);
-            if (lower.equals("scroll up") || lower.equals("scroll down")) {
-                AccessibilityNodeInfo root = getRootInActiveWindow();
-                return root != null && root.performAction(lower.endsWith("up")
-                        ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
-            }
+            if (lower.equals("scroll up") || lower.equals("scroll down")) return scroll(lower.endsWith("down"));
             if (lower.startsWith("type ")) return setFocusedText(text.substring(5));
             if (lower.startsWith("tap ")) {
                 String[] xy = lower.substring(4).trim().split("[, ]+");
@@ -59,6 +55,39 @@ public final class AutomationService extends AccessibilityService {
         } catch (Exception ignored) {
             return false;
         }
+    }
+
+    private boolean scroll(boolean forward) {
+        int action = forward ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD;
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root != null) {
+            try {
+                if (scrollNode(root, action)) return true;
+            } finally {
+                root.recycle();
+            }
+        }
+
+        float width = getResources().getDisplayMetrics().widthPixels;
+        float height = getResources().getDisplayMetrics().heightPixels;
+        float x = width * 0.5f;
+        float lower = height * 0.78f;
+        float upper = height * 0.30f;
+        return forward ? swipe(x, lower, x, upper) : swipe(x, upper, x, lower);
+    }
+
+    private boolean scrollNode(AccessibilityNodeInfo node, int action) {
+        if (node.isVisibleToUser() && node.isScrollable() && node.performAction(action)) return true;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child == null) continue;
+            try {
+                if (scrollNode(child, action)) return true;
+            } finally {
+                child.recycle();
+            }
+        }
+        return false;
     }
 
     private boolean setFocusedText(String value) {

@@ -193,7 +193,7 @@ public final class MainActivity extends Activity {
                     String command = commandFromTool(tool);
                     runOnUiThread(() -> {
                         boolean completed = executePhoneCommand(command);
-                        String status = completed ? "Done." : "Phone control unavailable or command could not be completed.";
+                        String status = completed ? "Done." : phoneControlFailureMessage();
                         appendLine("JARVIS", status);
                         speak(status);
                     });
@@ -215,16 +215,44 @@ public final class MainActivity extends Activity {
 
     private boolean runLocalCommand(String text) {
         String normalized = text.trim().toLowerCase(Locale.ROOT);
-        if (!(normalized.equals("back") || normalized.equals("go back") || normalized.equals("home")
+        String scrollCommand = normalizeScrollCommand(text);
+        if (!(scrollCommand != null || normalized.equals("back") || normalized.equals("go back") || normalized.equals("home")
                 || normalized.equals("go home") || normalized.equals("recents") || normalized.equals("recent apps")
                 || normalized.equals("scroll up") || normalized.equals("scroll down")
                 || normalized.startsWith("open app ") || normalized.startsWith("tap ")
                 || normalized.startsWith("swipe ") || normalized.startsWith("type "))) return false;
-        boolean success = executePhoneCommand(text);
-        String result = success ? "Phone command completed." : "Enable JARVIS Accessibility in Settings to use phone controls.";
+        String command = scrollCommand == null ? text : scrollCommand;
+        boolean success = executePhoneCommand(command);
+        String result = success ? "Phone command completed." : phoneControlFailureMessage();
         appendLine("JARVIS", result);
         if (!success) updateBadges();
         return true;
+    }
+
+    private String normalizeScrollCommand(String input) {
+        String normalized = input.toLowerCase(Locale.ROOT)
+                .replaceAll("[^\\p{L}\\p{N}\\s]", " ")
+                .replaceAll("\\s+", " ").trim();
+        boolean mentionsScroll = normalized.contains("scroll") || normalized.contains("स्क्रॉल");
+        if (!mentionsScroll) return null;
+        if (containsAny(normalized, "upar", "upward", "ऊपर", "اوپر")) return "scroll up";
+        if (containsAny(normalized, "downward", "down", "neeche", "niche", "nicha", "nature", "नीचे", "नीचें")) {
+            return "scroll down";
+        }
+        return null;
+    }
+
+    private boolean containsAny(String text, String... words) {
+        for (String word : words) {
+            if (text.contains(word)) return true;
+        }
+        return false;
+    }
+
+    private String phoneControlFailureMessage() {
+        return isAccessibilityEnabled()
+                ? "Accessibility is enabled, but this action could not be completed on the current screen."
+                : "Enable JARVIS Accessibility in Android Settings to use phone controls.";
     }
 
     private String requestAssistant(String userText) throws Exception {
