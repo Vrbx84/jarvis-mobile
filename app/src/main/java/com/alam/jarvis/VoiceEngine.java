@@ -27,6 +27,7 @@ public final class VoiceEngine {
     public interface Listener {
         void onStateChanged(HudCoreView.State state);
         void onPlaybackCompleted();
+        void onError(String message);
     }
 
     private static final String UTTERANCE_ID = "jarvis_fallback_voice";
@@ -82,23 +83,54 @@ public final class VoiceEngine {
         try {
             voiceExecutor.execute(() -> {
                 VoiceSettings settings = loadSettings();
-                if (settings.provider == 0 || settings.apiKey.isEmpty()) {
-                    playFallbackLater(text, settings);
-                    return;
-                }
-                File audioFile = null;
-                try {
-                    audioFile = requestAudio(text, settings);
-                    File readyFile = audioFile;
-                    mainHandler.post(() -> playAudioFile(readyFile, text, settings));
-                } catch (Exception e) {
-                    if (audioFile != null) audioFile.delete();
-                    playFallbackLater(text, settings);
-                }
+                speakWithSettings(text, settings);
             });
         } catch (RuntimeException e) {
             notifyState(HudCoreView.State.IDLE);
             notifyCompleted();
+        }
+    }
+
+    public void testVoice(String text, int provider, String baseUrl, String apiKey, String voice,
+                          int pitch, int speed, int language) {
+        VoiceSettings settings = new VoiceSettings();
+        settings.provider = provider;
+        settings.baseUrl = baseUrl;
+        settings.apiKey = apiKey == null ? "" : apiKey.trim();
+        settings.voice = voice;
+        settings.pitch = pitch;
+        settings.speed = speed;
+        settings.language = language;
+        try {
+            voiceExecutor.execute(() -> speakWithSettings(text, settings));
+        } catch (RuntimeException e) {
+            notifyError("TTS Error: voice engine is shutting down.");
+        }
+    }
+
+    private void speakWithSettings(String text, VoiceSettings settings) {
+        if (settings.error != null) notifyError(settings.error);
+        if (settings.provider == 0) {
+            playFallbackLater(text, settings);
+            return;
+        }
+        if (settings.apiKey.isEmpty()) {
+            notifyError("TTS Error: API key is missing; using Android offline TTS.");
+            playFallbackLater(text, settings);
+            return;
+        }
+        File audioFile = null;
+        try {
+            audioFile = requestAudio(text, settings);
+            File readyFile = audioFile;
+            mainHandler.post(() -> playAudioFile(readyFile, text, settings));
+        } catch (Exception e) {
+            if (audioFile != null) audioFile.delete();
+            String message = e.getMessage();
+            notifyError(message == null || message.trim().isEmpty()
+                    ? "TTS Error: network request failed; using Android offline TTS."
+                    : message);
+            playFallbackLater(text, settings);
         }
     }
 
@@ -116,6 +148,7 @@ public final class VoiceEngine {
             settings.language = prefs.getInt(AssistantConfig.LANGUAGE, 2);
             settings.apiKey = ApiKeyStore.readTts(appContext).trim();
         } catch (Exception e) {
+            settings.error = "TTS Error: saved voice settings could not be read; using Android offline TTS.";
             settings.provider = 0;
             settings.apiKey = "";
         }
@@ -137,7 +170,7 @@ public final class VoiceEngine {
             connection.setConnectTimeout(15000);
             connection.setReadTimeout(45000);
             connection.setDoOutput(true);
-            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            connection.setRequestProperty("Content-Type", "application/json");
             connection.setRequestProperty("Accept", "audio/mpeg");
             if (settings.provider == 1) {
                 connection.setRequestProperty("xi-api-key", settings.apiKey);
@@ -147,12 +180,10 @@ public final class VoiceEngine {
 
             JSONObject payload = new JSONObject().put("text", text);
             if (settings.provider == 1) {
-                double apiSpeed = Math.max(0.7, Math.min(1.2, settings.speed / 100.0));
                 payload.put("model_id", "eleven_multilingual_v2");
                 payload.put("voice_settings", new JSONObject()
                         .put("stability", 0.5)
-                        .put("similarity_boost", 0.75)
-                        .put("speed", apiSpeed));
+                        .put("similarity_boost", 0.75));
             } else {
                 payload.put("model", "tts-1")
                         .put("voice", settings.voice == null || settings.voice.trim().isEmpty() ? "alloy" : settings.voice.trim())
@@ -165,8 +196,15 @@ public final class VoiceEngine {
 
             int status = connection.getResponseCode();
             String contentType = connection.getContentType();
-            if (status < 200 || status >= 300 || (contentType != null && contentType.toLowerCase(Locale.ROOT).contains("json"))) {
-                throw new IOException("TTS provider returned HTTP " + status + ".");
+            if (status < 200 || status >= 300) {
+                String body = readErrorBody(connection.getErrorStream());
+                throw new IOException("TTS Error " + status + ": "
+                        + (body.isEmpty() ? "provider rejected the request." : body));
+            }
+            if (contentType != null && contentType.toLowerCase(Locale.ROOT).contains("json")) {
+                String body = readErrorBody(connection.getInputStream());
+                throw new IOException("TTS Error " + status + ": "
+                        + (body.isEmpty() ? "provider returned JSON instead of audio." : body));
             }
             long declaredSize = connection.getContentLengthLong();
             if (declaredSize > MAX_AUDIO_BYTES) throw new IOException("TTS response exceeds the audio size limit.");
@@ -189,12 +227,22 @@ public final class VoiceEngine {
         }
     }
 
+    private String readErrorBody(InputStream input) throws IOException {
+        if (input == null) return "";
+        try (InputStream stream = input) {
+            byte[] buffer = new byte[8192];
+            int count = stream.read(buffer);
+            return count <= 0 ? "" : new String(buffer, 0, count, StandardCharsets.UTF_8).trim();
+        }
+    }
+
     private String elevenLabsEndpoint(String baseUrl, String voice) throws Exception {
         String voiceId = voice == null || voice.trim().isEmpty() ? AssistantConfig.defaultTtsVoice(1) : voice.trim();
         String encodedVoice = URLEncoder.encode(voiceId, StandardCharsets.UTF_8.name());
-        if (baseUrl.contains("{voice_id}")) return baseUrl.replace("{voice_id}", encodedVoice);
-        if (baseUrl.endsWith("/text-to-speech")) return baseUrl + "/" + encodedVoice;
-        return baseUrl;
+        String normalizedUrl = baseUrl.replaceAll("/+$", "");
+        if (normalizedUrl.contains("{voice_id}")) return normalizedUrl.replace("{voice_id}", encodedVoice);
+        if (normalizedUrl.endsWith("/text-to-speech")) return normalizedUrl + "/" + encodedVoice;
+        return normalizedUrl;
     }
 
     private void playAudioFile(File audioFile, String text, VoiceSettings settings) {
@@ -280,6 +328,12 @@ public final class VoiceEngine {
         });
     }
 
+    private void notifyError(String message) {
+        mainHandler.post(() -> {
+            if (!released && listener != null) listener.onError(message);
+        });
+    }
+
     private void releaseMediaPlayer() {
         if (mediaPlayer != null) {
             try {
@@ -319,5 +373,6 @@ public final class VoiceEngine {
         int pitch = 100;
         int speed = 100;
         int language = 2;
+        String error;
     }
 }

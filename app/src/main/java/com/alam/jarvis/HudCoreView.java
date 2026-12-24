@@ -64,6 +64,18 @@ public final class HudCoreView extends View {
         arcBounds.set(cx - base * 1.18f, cy - base * 1.18f, cx + base * 1.18f, cy + base * 1.18f);
         canvas.drawArc(arcBounds, phase * 25f, 92f, false, paint);
         canvas.drawArc(arcBounds, 180f - phase * 18f, 46f, false, paint);
+        paint.setStrokeWidth(1f);
+        paint.setColor((color & 0x00FFFFFF) | 0xAA000000);
+        for (int tick = 0; tick < 24; tick++) {
+            double angle = Math.toRadians(tick * 15f);
+            float inner = base * (tick % 3 == 0 ? 1.04f : 1.10f);
+            float outer = base * 1.19f;
+            float x1 = cx + (float) Math.cos(angle) * inner;
+            float y1 = cy + (float) Math.sin(angle) * inner;
+            float x2 = cx + (float) Math.cos(angle) * outer;
+            float y2 = cy + (float) Math.sin(angle) * outer;
+            canvas.drawLine(x1, y1, x2, y2, paint);
+        }
 
         paint.setStyle(Paint.Style.FILL);
         paint.setTextAlign(Paint.Align.CENTER);

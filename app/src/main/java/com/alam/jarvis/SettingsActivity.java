@@ -2,7 +2,9 @@ package com.alam.jarvis;
 
 import android.app.Activity;
 import android.content.SharedPreferences;
+import android.content.Intent;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.text.InputType;
 import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
@@ -42,7 +44,12 @@ public final class SettingsActivity extends Activity {
     private SeekBar pitch;
     private SeekBar speed;
     private Switch wakeMode;
+    private Switch continuousListening;
     private Button saveButton;
+    private Button testVoiceButton;
+    private TextView accessStatus;
+    private TextView shizukuStatus;
+    private VoiceEngine testVoiceEngine;
     private boolean settingsLoaded;
     private int previousProvider = -1;
     private int previousVoiceProvider = -1;
@@ -86,10 +93,41 @@ public final class SettingsActivity extends Activity {
         voiceName = edit(form, "Voice ID / Name", AssistantConfig.defaultTtsVoice(1), false);
         pitch = seek(form, "Voice pitch", 100);
         speed = seek(form, "Voice speed", 100);
+        testVoiceButton = new Button(this);
+        testVoiceButton.setText("TEST VOICE");
+        form.addView(testVoiceButton, matchWrap());
+        testVoiceButton.setOnClickListener(v -> testVoice());
+
+        TextView controlsHeading = new TextView(this);
+        controlsHeading.setText("VOICE & DEVICE CONTROLS");
+        controlsHeading.setTextColor(0xFF61F4E2);
+        controlsHeading.setTextSize(18);
+        controlsHeading.setPadding(0, dp(18), 0, dp(6));
+        form.addView(controlsHeading, matchWrap());
+        continuousListening = new Switch(this);
+        continuousListening.setText("Continuous Listening");
+        continuousListening.setTextColor(0xFFE5FFFF);
+        form.addView(continuousListening, matchWrap());
         wakeMode = new Switch(this);
         wakeMode.setText("Hands-Free Wake Mode (Hey Jarvis)");
         wakeMode.setTextColor(0xFFE5FFFF);
         form.addView(wakeMode, matchWrap());
+        accessStatus = status(form, "Accessibility: checking…");
+        Button accessibilityButton = new Button(this);
+        accessibilityButton.setText("OPEN ACCESSIBILITY SETTINGS");
+        form.addView(accessibilityButton, matchWrap());
+        accessibilityButton.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+            } catch (Exception e) {
+                Toast.makeText(this, "Accessibility settings are unavailable.", Toast.LENGTH_SHORT).show();
+            }
+        });
+        shizukuStatus = status(form, "Shizuku: checking…");
+        Button shizukuButton = new Button(this);
+        shizukuButton.setText("OPEN SHIZUKU");
+        form.addView(shizukuButton, matchWrap());
+        shizukuButton.setOnClickListener(v -> openShizuku());
 
         provider.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
             @Override
@@ -134,6 +172,7 @@ public final class SettingsActivity extends Activity {
             loaded.prompt = prefs.getString(AssistantConfig.SYSTEM_PROMPT, AssistantConfig.DEFAULT_PROMPT);
             loaded.pitch = prefs.getInt(AssistantConfig.PITCH, 100);
             loaded.speed = prefs.getInt(AssistantConfig.SPEED, 100);
+            loaded.continuous = prefs.getBoolean(AssistantConfig.CONTINUOUS, false);
             loaded.wakeMode = prefs.getBoolean(AssistantConfig.WAKE_WORD, false);
             loaded.voiceProvider = prefs.getInt(AssistantConfig.TTS_PROVIDER, 0);
             loaded.ttsUrl = prefs.getString(AssistantConfig.TTS_BASE_URL,
@@ -152,6 +191,8 @@ public final class SettingsActivity extends Activity {
                 loaded.ttsKey = "";
                 loaded.error = "Saved TTS key could not be decrypted.";
             }
+            loaded.accessibility = isAccessibilityEnabled();
+            loaded.shizuku = isShizukuAvailable();
             runOnUiThread(() -> {
                 if (!isFinishing() && !isDestroyed()) applySettings(loaded);
             });
@@ -170,12 +211,15 @@ public final class SettingsActivity extends Activity {
         prompt.setText(loaded.prompt);
         pitch.setProgress(clamp(loaded.pitch, 50, 200) - 50);
         speed.setProgress(clamp(loaded.speed, 50, 200) - 50);
+        continuousListening.setChecked(loaded.continuous);
         wakeMode.setChecked(loaded.wakeMode);
         voiceProvider.setSelection(selectedVoiceProvider);
         previousVoiceProvider = selectedVoiceProvider;
         ttsUrl.setText(loaded.ttsUrl);
         ttsKey.setText(loaded.ttsKey);
         voiceName.setText(loaded.voice);
+        accessStatus.setText("Accessibility: " + (loaded.accessibility ? "ON" : "OFF"));
+        shizukuStatus.setText("Shizuku: " + (loaded.shizuku ? "ON" : "OFF"));
         settingsLoaded = true;
         saveButton.setEnabled(true);
         if (loaded.error != null) Toast.makeText(this, loaded.error + " Please enter it again.", Toast.LENGTH_LONG).show();
@@ -191,6 +235,7 @@ public final class SettingsActivity extends Activity {
         values.prompt = prompt.getText().toString().trim();
         values.pitch = pitch.getProgress() + 50;
         values.speed = speed.getProgress() + 50;
+        values.continuous = continuousListening.isChecked();
         values.wakeMode = wakeMode.isChecked();
         values.voiceProvider = voiceProvider.getSelectedItemPosition();
         values.ttsUrl = ttsUrl.getText().toString().trim();
@@ -207,6 +252,7 @@ public final class SettingsActivity extends Activity {
                     .putString(AssistantConfig.SYSTEM_PROMPT, values.prompt)
                     .putInt(AssistantConfig.PITCH, values.pitch)
                     .putInt(AssistantConfig.SPEED, values.speed)
+                    .putBoolean(AssistantConfig.CONTINUOUS, values.continuous)
                     .putBoolean(AssistantConfig.WAKE_WORD, values.wakeMode)
                     .putInt(AssistantConfig.TTS_PROVIDER, values.voiceProvider)
                     .putString(AssistantConfig.TTS_BASE_URL, values.ttsUrl)
@@ -233,6 +279,63 @@ public final class SettingsActivity extends Activity {
         spinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, choices));
         root.addView(spinner, matchWrap());
         return spinner;
+    }
+
+    private TextView status(LinearLayout root, String value) {
+        TextView view = new TextView(this);
+        view.setText(value);
+        view.setTextColor(0xFF8DAEBB);
+        view.setPadding(0, dp(10), 0, dp(4));
+        root.addView(view, matchWrap());
+        return view;
+    }
+
+    private void testVoice() {
+        if (testVoiceEngine == null) {
+            testVoiceEngine = new VoiceEngine(this, new VoiceEngine.Listener() {
+                @Override public void onStateChanged(HudCoreView.State state) { }
+                @Override public void onPlaybackCompleted() { }
+                @Override public void onError(String message) {
+                    runOnUiThread(() -> Toast.makeText(SettingsActivity.this, message, Toast.LENGTH_LONG).show());
+                }
+            });
+        }
+        testVoiceButton.setEnabled(false);
+        testVoiceEngine.testVoice("Hello, I am JARVIS. Voice test successful.",
+                voiceProvider.getSelectedItemPosition(), ttsUrl.getText().toString().trim(),
+                ttsKey.getText().toString().trim(), voiceName.getText().toString().trim(),
+                pitch.getProgress() + 50, speed.getProgress() + 50, language.getSelectedItemPosition());
+        testVoiceButton.postDelayed(() -> {
+            if (!isFinishing() && !isDestroyed()) testVoiceButton.setEnabled(true);
+        }, 4000);
+    }
+
+    private boolean isAccessibilityEnabled() {
+        try {
+            String enabled = Settings.Secure.getString(getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            String component = getPackageName() + "/" + AutomationService.class.getName();
+            return enabled != null && enabled.toLowerCase(java.util.Locale.ROOT).contains(component.toLowerCase(java.util.Locale.ROOT));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean isShizukuAvailable() {
+        try {
+            return rikka.shizuku.Shizuku.pingBinder();
+        } catch (Exception | LinkageError e) {
+            return false;
+        }
+    }
+
+    private void openShizuku() {
+        try {
+            Intent launch = getPackageManager().getLaunchIntentForPackage("moe.shizuku.privileged.api");
+            if (launch != null) startActivity(launch);
+            else Toast.makeText(this, "Install and start Shizuku first.", Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "Could not open Shizuku.", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private EditText edit(LinearLayout root, String label, String value, boolean password) {
@@ -285,6 +388,7 @@ public final class SettingsActivity extends Activity {
     @Override
     protected void onDestroy() {
         settingsExecutor.shutdownNow();
+        if (testVoiceEngine != null) testVoiceEngine.release();
         super.onDestroy();
     }
 
@@ -297,11 +401,14 @@ public final class SettingsActivity extends Activity {
         String prompt;
         int pitch;
         int speed;
+        boolean continuous;
         boolean wakeMode;
         int voiceProvider;
         String ttsUrl;
         String ttsKey;
         String voice;
         String error;
+        boolean accessibility;
+        boolean shizuku;
     }
 }
