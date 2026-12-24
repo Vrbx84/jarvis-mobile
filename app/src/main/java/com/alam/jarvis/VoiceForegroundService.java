@@ -16,6 +16,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
@@ -47,6 +48,7 @@ public final class VoiceForegroundService extends Service {
 
     private static final String CHANNEL_ID = "jarvis_voice_service";
     private static final int NOTIFICATION_ID = 7301;
+    private static final String WAKE_LOCK_TAG = "jarvis:VoiceForegroundService";
     private static final int[] BEEP_STREAMS = {
             AudioManager.STREAM_SYSTEM, AudioManager.STREAM_NOTIFICATION
     };
@@ -59,6 +61,7 @@ public final class VoiceForegroundService extends Service {
     private final boolean[] savedStreamStates = new boolean[BEEP_STREAMS.length];
     private SpeechRecognizer speechRecognizer;
     private VoiceEngine voiceEngine;
+    private PowerManager.WakeLock wakeLock;
     private boolean foreground;
     private boolean serviceStopped;
     private boolean continuous;
@@ -66,18 +69,26 @@ public final class VoiceForegroundService extends Service {
     private boolean awaitingWakeCommand;
     private boolean pushToTalkSession;
     private boolean isListening;
+    private boolean startPending;
     private boolean audioWasSuppressed;
     private int languageSelection = 2;
     private Runnable restartRunnable;
+    private String notificationStatus = "JARVIS Active: Starting";
 
     @Override
     public void onCreate() {
         super.onCreate();
         createNotificationChannel();
+        acquireWakeLock();
         voiceEngine = new VoiceEngine(this, new VoiceEngine.Listener() {
             @Override
             public void onStateChanged(HudCoreView.State state) {
-                if (state == HudCoreView.State.SPEAKING) restoreRecognitionAudio();
+                if (state == HudCoreView.State.SPEAKING) {
+                    restoreRecognitionAudio();
+                    setNotificationStatus("JARVIS Active: Speaking");
+                } else if (state == HudCoreView.State.IDLE && backgroundListeningEnabled()) {
+                    setNotificationStatus("JARVIS Active: Waiting");
+                }
                 broadcastState(state);
             }
 
@@ -89,6 +100,7 @@ public final class VoiceForegroundService extends Service {
 
             @Override
             public void onError(String message) {
+                setNotificationStatus("Paused: " + message);
                 broadcastTranscript("JARVIS", message);
             }
         });
@@ -119,6 +131,7 @@ public final class VoiceForegroundService extends Service {
     private boolean ensureForeground() {
         if (foreground) return true;
         try {
+            createNotificationChannel();
             Notification notification = buildNotification();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
@@ -128,8 +141,28 @@ public final class VoiceForegroundService extends Service {
             foreground = true;
             return true;
         } catch (Exception | LinkageError e) {
-            broadcastTranscript("JARVIS", "Could not start background voice service. Check microphone and notification permissions.");
+            String message = "Could not start foreground voice service.";
+            setNotificationStatus("Paused: " + message);
+            broadcastTranscript("JARVIS", message + " Check microphone and notification permissions.");
             return false;
+        }
+    }
+
+    private void acquireWakeLock() {
+        try {
+            PowerManager powerManager = (PowerManager) getSystemService(POWER_SERVICE);
+            if (powerManager == null) {
+                setNotificationStatus("Paused: wake lock unavailable");
+                broadcastTranscript("JARVIS", "Wake lock unavailable; background listening may pause when the screen turns off.");
+                return;
+            }
+            wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG);
+            wakeLock.setReferenceCounted(false);
+            wakeLock.acquire();
+        } catch (Exception | LinkageError e) {
+            wakeLock = null;
+            setNotificationStatus("Paused: wake lock unavailable");
+            broadcastTranscript("JARVIS", "Could not acquire the background listening wake lock.");
         }
     }
 
@@ -155,7 +188,8 @@ public final class VoiceForegroundService extends Service {
         return new Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                 .setContentTitle("JARVIS Mobile")
-                .setContentText("JARVIS is listening in background")
+                .setContentText(notificationStatus)
+                .setStyle(new Notification.BigTextStyle().bigText(notificationStatus))
                 .setCategory(Notification.CATEGORY_SERVICE)
                 .setContentIntent(contentIntent)
                 .setOngoing(true)
@@ -193,72 +227,102 @@ public final class VoiceForegroundService extends Service {
     }
 
     private void beginListening() {
-        if (isListening || serviceStopped) return;
+        if (isListening || startPending || serviceStopped) return;
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post(this::beginListening);
+            return;
+        }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            setNotificationStatus("Paused: microphone permission required");
             broadcastTranscript("JARVIS", "Microphone permission is required for voice control.");
-            finishSession();
+            if (!backgroundListeningEnabled() && !pushToTalkSession) finishSession();
             return;
         }
         try {
             if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                setNotificationStatus("Paused: speech recognition unavailable");
                 broadcastTranscript("JARVIS", "Speech recognition is not available on this device.");
-                finishSession();
+                if (!backgroundListeningEnabled() && !pushToTalkSession) finishSession();
                 return;
             }
-            if (speechRecognizer == null) {
-                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
-                speechRecognizer.setRecognitionListener(new RecognitionListener() {
-                    @Override public void onReadyForSpeech(Bundle params) {
-                        if (serviceStopped) return;
-                        isListening = true;
-                        broadcastState(HudCoreView.State.LISTENING);
+            startPending = true;
+            mainHandler.post(() -> {
+                if (serviceStopped || isListening || !startPending) {
+                    startPending = false;
+                    return;
+                }
+                try {
+                    if (speechRecognizer == null) {
+                        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
+                        speechRecognizer.setRecognitionListener(new RecognitionListener() {
+                            @Override public void onReadyForSpeech(Bundle params) {
+                                if (serviceStopped) return;
+                                startPending = false;
+                                isListening = true;
+                                setNotificationStatus("JARVIS Active: Listening");
+                                broadcastState(HudCoreView.State.LISTENING);
+                            }
+                            @Override public void onBeginningOfSpeech() { }
+                            @Override public void onRmsChanged(float rmsdB) { }
+                            @Override public void onBufferReceived(byte[] buffer) { }
+                            @Override public void onEndOfSpeech() { }
+                            @Override public void onError(int error) {
+                                if (serviceStopped) return;
+                                startPending = false;
+                                isListening = false;
+                                if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) destroySpeechRecognizer();
+                                if (backgroundListeningEnabled()) {
+                                    setNotificationStatus("Paused: recognition retry (" + error + ")");
+                                    restartListeningAfter(error == SpeechRecognizer.ERROR_NO_MATCH
+                                            || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                                            || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ? 1500 : 1000);
+                                } else {
+                                    setNotificationStatus("Paused: listening stopped");
+                                    finishSession();
+                                }
+                            }
+                            @Override public void onResults(Bundle results) {
+                                if (serviceStopped) return;
+                                startPending = false;
+                                isListening = false;
+                                ArrayList<String> matches = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                                if (matches == null || matches.isEmpty()) {
+                                    if (backgroundListeningEnabled()) restartListeningAfter(1500);
+                                    else finishSession();
+                                    return;
+                                }
+                                handleRecognizedSpeech(matches.get(0));
+                            }
+                            @Override public void onPartialResults(Bundle partialResults) { }
+                            @Override public void onEvent(int eventType, Bundle params) { }
+                        });
                     }
-                    @Override public void onBeginningOfSpeech() { }
-                    @Override public void onRmsChanged(float rmsdB) { }
-                    @Override public void onBufferReceived(byte[] buffer) { }
-                    @Override public void onEndOfSpeech() {
-                    }
-                    @Override public void onError(int error) {
-                        if (serviceStopped) return;
-                        isListening = false;
-                        if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) destroySpeechRecognizer();
-                        if (backgroundListeningEnabled()) {
-                            restartListeningAfter(error == SpeechRecognizer.ERROR_NO_MATCH
-                                    || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
-                                    || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ? 1500 : 1000);
-                        } else {
-                            finishSession();
-                        }
-                    }
-                    @Override public void onResults(Bundle results) {
-                        if (serviceStopped) return;
-                        isListening = false;
-                        ArrayList<String> matches = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                        if (matches == null || matches.isEmpty()) {
-                            if (backgroundListeningEnabled()) restartListeningAfter(1500);
-                            else finishSession();
-                            return;
-                        }
-                        handleRecognizedSpeech(matches.get(0));
-                    }
-                    @Override public void onPartialResults(Bundle partialResults) { }
-                    @Override public void onEvent(int eventType, Bundle params) { }
-                });
-            }
-            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageSelection == 0 ? "hi-IN" : "en-IN");
-            intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L);
-            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L);
-            muteRecognitionBeepStreams();
-            isListening = true;
-            speechRecognizer.startListening(intent);
-            broadcastState(HudCoreView.State.LISTENING);
-        } catch (Exception e) {
-            isListening = false;
-            destroySpeechRecognizer();
-            broadcastTranscript("JARVIS", "Could not start speech recognition.");
+                    Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                    intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                    intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageSelection == 0 ? "hi-IN" : "en-IN");
+                    intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+                    intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L);
+                    intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L);
+                    muteRecognitionBeepStreams();
+                    isListening = true;
+                    startPending = false;
+                    setNotificationStatus("JARVIS Active: Starting listening");
+                    speechRecognizer.startListening(intent);
+                    broadcastState(HudCoreView.State.LISTENING);
+                } catch (Exception | LinkageError e) {
+                    startPending = false;
+                    isListening = false;
+                    destroySpeechRecognizer();
+                    setNotificationStatus("Paused: speech recognition could not start");
+                    broadcastTranscript("JARVIS", "Could not start speech recognition.");
+                    if (backgroundListeningEnabled()) restartListeningAfter(1500);
+                    else finishSession();
+                }
+            });
+        } catch (Exception | LinkageError e) {
+            startPending = false;
+            setNotificationStatus("Paused: speech recognition could not start");
+            broadcastTranscript("JARVIS", "Could not schedule speech recognition.");
             if (backgroundListeningEnabled()) restartListeningAfter(1500);
             else finishSession();
         }
@@ -523,7 +587,32 @@ public final class VoiceForegroundService extends Service {
     }
 
     private void broadcastState(HudCoreView.State state) {
+        switch (state) {
+            case LISTENING:
+                setNotificationStatus("JARVIS Active: Listening");
+                break;
+            case THINKING:
+                setNotificationStatus("JARVIS Active: Processing");
+                break;
+            case SPEAKING:
+                setNotificationStatus("JARVIS Active: Speaking");
+                break;
+            default:
+                if (backgroundListeningEnabled()) setNotificationStatus("JARVIS Active: Waiting");
+                break;
+        }
         sendEvent(intent -> intent.putExtra(EXTRA_STATE, state.name()));
+    }
+
+    private void setNotificationStatus(String status) {
+        String normalized = status == null ? "" : status.trim();
+        if (normalized.isEmpty()) normalized = "Paused: status unavailable";
+        notificationStatus = normalized.length() > 160 ? normalized.substring(0, 157) + "..." : normalized;
+        if (!foreground) return;
+        try {
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) manager.notify(NOTIFICATION_ID, buildNotification());
+        } catch (Exception | LinkageError ignored) { }
     }
 
     private void broadcastTranscript(String speaker, String text) {
@@ -604,6 +693,11 @@ public final class VoiceForegroundService extends Service {
     }
 
     private void destroySpeechRecognizer() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post(this::destroySpeechRecognizer);
+            return;
+        }
+        startPending = false;
         if (speechRecognizer != null) {
             try {
                 speechRecognizer.cancel();
@@ -621,6 +715,12 @@ public final class VoiceForegroundService extends Service {
         if (voiceEngine != null) voiceEngine.release();
         settingsExecutor.shutdownNow();
         networkExecutor.shutdownNow();
+        if (wakeLock != null) {
+            try {
+                if (wakeLock.isHeld()) wakeLock.release();
+            } catch (RuntimeException ignored) { }
+            wakeLock = null;
+        }
         if (foreground) stopForeground(STOP_FOREGROUND_REMOVE);
         super.onDestroy();
     }

@@ -20,6 +20,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.core.content.ContextCompat;
+
 import java.util.ArrayList;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -166,6 +168,15 @@ public final class MainActivity extends Activity {
 
     private void requestVoiceService(String action) {
         pendingServiceAction = action;
+        ArrayList<String> missing = getMissingVoicePermissions();
+        if (!missing.isEmpty()) {
+            requestPermissions(missing.toArray(new String[0]), REQUEST_VOICE_PERMISSIONS);
+            return;
+        }
+        startVoiceService(action);
+    }
+
+    private ArrayList<String> getMissingVoicePermissions() {
         ArrayList<String> missing = new ArrayList<>();
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             missing.add(Manifest.permission.RECORD_AUDIO);
@@ -174,18 +185,13 @@ public final class MainActivity extends Activity {
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             missing.add(Manifest.permission.POST_NOTIFICATIONS);
         }
-        if (!missing.isEmpty()) {
-            requestPermissions(missing.toArray(new String[0]), REQUEST_VOICE_PERMISSIONS);
-            return;
-        }
-        startVoiceService(action);
+        return missing;
     }
 
     private void startVoiceService(String action) {
         try {
             Intent intent = new Intent(this, VoiceForegroundService.class).setAction(action);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent);
-            else startService(intent);
+            ContextCompat.startForegroundService(this, intent);
         } catch (Exception | LinkageError e) {
             showVoiceState(HudCoreView.State.IDLE);
             appendBubble("JARVIS", "Could not start background voice service. Check permissions.");
@@ -352,6 +358,7 @@ public final class MainActivity extends Activity {
         if (requestCode != REQUEST_VOICE_PERMISSIONS) return;
         boolean granted = true;
         for (int result : grantResults) granted &= result == PackageManager.PERMISSION_GRANTED;
+        granted &= getMissingVoicePermissions().isEmpty();
         String action = pendingServiceAction;
         pendingServiceAction = null;
         if (granted && action != null) startVoiceService(action);
