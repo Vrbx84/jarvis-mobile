@@ -48,7 +48,7 @@ public final class VoiceForegroundService extends Service {
     private static final String CHANNEL_ID = "jarvis_voice_service";
     private static final int NOTIFICATION_ID = 7301;
     private static final int[] BEEP_STREAMS = {
-            AudioManager.STREAM_MUSIC, AudioManager.STREAM_SYSTEM, AudioManager.STREAM_NOTIFICATION
+            AudioManager.STREAM_SYSTEM, AudioManager.STREAM_NOTIFICATION
     };
 
     private final ExecutorService settingsExecutor = Executors.newSingleThreadExecutor();
@@ -56,6 +56,7 @@ public final class VoiceForegroundService extends Service {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final int[] savedVolumes = new int[BEEP_STREAMS.length];
     private final boolean[] savedMuteStates = new boolean[BEEP_STREAMS.length];
+    private final boolean[] savedStreamStates = new boolean[BEEP_STREAMS.length];
     private SpeechRecognizer speechRecognizer;
     private VoiceEngine voiceEngine;
     private boolean foreground;
@@ -64,9 +65,7 @@ public final class VoiceForegroundService extends Service {
     private boolean wakeWordMode;
     private boolean awaitingWakeCommand;
     private boolean pushToTalkSession;
-    private boolean recognitionActive;
-    private boolean listening;
-    private boolean restoringAudio;
+    private boolean isListening;
     private boolean audioWasSuppressed;
     private int languageSelection = 2;
     private Runnable restartRunnable;
@@ -78,6 +77,7 @@ public final class VoiceForegroundService extends Service {
         voiceEngine = new VoiceEngine(this, new VoiceEngine.Listener() {
             @Override
             public void onStateChanged(HudCoreView.State state) {
+                if (state == HudCoreView.State.SPEAKING) restoreRecognitionAudio();
                 broadcastState(state);
             }
 
@@ -177,7 +177,7 @@ public final class VoiceForegroundService extends Service {
                     wakeWordMode = loadedWake;
                     languageSelection = loadedLanguage;
                     if (pushToTalkSession || backgroundListeningEnabled()) {
-                        if (recognitionActive) broadcastState(HudCoreView.State.LISTENING);
+                        if (isListening) broadcastState(HudCoreView.State.LISTENING);
                         else beginListening();
                     }
                     else finishSession();
@@ -193,7 +193,7 @@ public final class VoiceForegroundService extends Service {
     }
 
     private void beginListening() {
-        if (recognitionActive || serviceStopped) return;
+        if (isListening || serviceStopped) return;
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             broadcastTranscript("JARVIS", "Microphone permission is required for voice control.");
             finishSession();
@@ -209,35 +209,33 @@ public final class VoiceForegroundService extends Service {
                 speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
                 speechRecognizer.setRecognitionListener(new RecognitionListener() {
                     @Override public void onReadyForSpeech(Bundle params) {
-                        listening = true;
-                        recognitionActive = true;
-                        restoreRecognitionAudio();
+                        if (serviceStopped) return;
+                        isListening = true;
                         broadcastState(HudCoreView.State.LISTENING);
                     }
                     @Override public void onBeginningOfSpeech() { }
                     @Override public void onRmsChanged(float rmsdB) { }
                     @Override public void onBufferReceived(byte[] buffer) { }
                     @Override public void onEndOfSpeech() {
-                        listening = false;
-                        restoreRecognitionAudio();
                     }
                     @Override public void onError(int error) {
-                        listening = false;
-                        recognitionActive = false;
-                        restoreRecognitionAudio();
+                        if (serviceStopped) return;
+                        isListening = false;
+                        if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) destroySpeechRecognizer();
                         if (backgroundListeningEnabled()) {
-                            restartListeningAfter(1000);
+                            restartListeningAfter(error == SpeechRecognizer.ERROR_NO_MATCH
+                                    || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                                    || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ? 1500 : 1000);
                         } else {
                             finishSession();
                         }
                     }
                     @Override public void onResults(Bundle results) {
-                        listening = false;
-                        recognitionActive = false;
-                        restoreRecognitionAudio();
+                        if (serviceStopped) return;
+                        isListening = false;
                         ArrayList<String> matches = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                         if (matches == null || matches.isEmpty()) {
-                            if (backgroundListeningEnabled()) restartListeningAfter(1000);
+                            if (backgroundListeningEnabled()) restartListeningAfter(1500);
                             else finishSession();
                             return;
                         }
@@ -251,17 +249,17 @@ public final class VoiceForegroundService extends Service {
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageSelection == 0 ? "hi-IN" : "en-IN");
             intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-            muteBeepStreamsBriefly();
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L);
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L);
+            muteRecognitionBeepStreams();
+            isListening = true;
             speechRecognizer.startListening(intent);
-            recognitionActive = true;
-            listening = true;
             broadcastState(HudCoreView.State.LISTENING);
         } catch (Exception e) {
-            recognitionActive = false;
-            listening = false;
-            restoreRecognitionAudio();
+            isListening = false;
+            destroySpeechRecognizer();
             broadcastTranscript("JARVIS", "Could not start speech recognition.");
-            if (backgroundListeningEnabled()) restartListeningAfter(1000);
+            if (backgroundListeningEnabled()) restartListeningAfter(1500);
             else finishSession();
         }
     }
@@ -302,24 +300,29 @@ public final class VoiceForegroundService extends Service {
         return recognized.substring(start + prefixLength).replaceFirst("^[\\s,.:;!?-]+", "").trim();
     }
 
-    private void muteBeepStreamsBriefly() {
+    private void muteRecognitionBeepStreams() {
         if (audioWasSuppressed) return;
         try {
             AudioManager audio = (AudioManager) getSystemService(AUDIO_SERVICE);
             if (audio == null) return;
+            boolean stateAvailable = false;
             for (int i = 0; i < BEEP_STREAMS.length; i++) {
+                savedStreamStates[i] = false;
                 try {
                     savedVolumes[i] = audio.getStreamVolume(BEEP_STREAMS[i]);
                     savedMuteStates[i] = audio.isStreamMute(BEEP_STREAMS[i]);
+                    savedStreamStates[i] = true;
+                    stateAvailable = true;
                 } catch (Exception ignored) {
                     savedVolumes[i] = -1;
-                    savedMuteStates[i] = false;
                 }
             }
+            if (!stateAvailable) return;
             audioWasSuppressed = true;
-            for (int stream : BEEP_STREAMS) {
+            for (int i = 0; i < BEEP_STREAMS.length; i++) {
+                if (!savedStreamStates[i]) continue;
                 try {
-                    audio.adjustStreamVolume(stream, AudioManager.ADJUST_MUTE, 0);
+                    audio.adjustStreamVolume(BEEP_STREAMS[i], AudioManager.ADJUST_MUTE, 0);
                 } catch (Exception ignored) { }
             }
         } catch (Exception ignored) { }
@@ -331,6 +334,7 @@ public final class VoiceForegroundService extends Service {
             AudioManager audio = (AudioManager) getSystemService(AUDIO_SERVICE);
             if (audio == null) return;
             for (int i = 0; i < BEEP_STREAMS.length; i++) {
+                if (!savedStreamStates[i]) continue;
                 try {
                     audio.adjustStreamVolume(BEEP_STREAMS[i],
                             savedMuteStates[i] ? AudioManager.ADJUST_MUTE : AudioManager.ADJUST_UNMUTE, 0);
@@ -347,7 +351,7 @@ public final class VoiceForegroundService extends Service {
         if (!backgroundListeningEnabled() || serviceStopped) return;
         if (restartRunnable != null) mainHandler.removeCallbacks(restartRunnable);
         restartRunnable = () -> {
-            if (backgroundListeningEnabled() && !recognitionActive && !serviceStopped) beginListening();
+            if (backgroundListeningEnabled() && !isListening && !serviceStopped) beginListening();
         };
         mainHandler.postDelayed(restartRunnable, delay);
     }
@@ -596,6 +600,10 @@ public final class VoiceForegroundService extends Service {
     private void stopListening() {
         if (restartRunnable != null) mainHandler.removeCallbacks(restartRunnable);
         restoreRecognitionAudio();
+        destroySpeechRecognizer();
+    }
+
+    private void destroySpeechRecognizer() {
         if (speechRecognizer != null) {
             try {
                 speechRecognizer.cancel();
@@ -603,8 +611,7 @@ public final class VoiceForegroundService extends Service {
             } catch (Exception ignored) { }
             speechRecognizer = null;
         }
-        recognitionActive = false;
-        listening = false;
+        isListening = false;
     }
 
     @Override

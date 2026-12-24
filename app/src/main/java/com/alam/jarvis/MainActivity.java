@@ -155,6 +155,7 @@ public final class MainActivity extends Activity {
             requestVoiceService(VoiceForegroundService.ACTION_START);
         } else if (stopIfDisabled) {
             try {
+                pendingServiceAction = null;
                 stopService(new Intent(this, VoiceForegroundService.class));
                 showVoiceState(HudCoreView.State.IDLE);
             } catch (Exception e) {
